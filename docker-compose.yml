@@ -1,0 +1,93 @@
+version: "3.9"
+
+# Run `docker compose up -d postgres redis` to start only the deps (dev mode).
+# Run `docker compose --profile app up -d` to also start the API + worker.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: webhook_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: webhook
+      POSTGRES_PASSWORD: webhook
+      POSTGRES_DB: webhook
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webhook -d webhook"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: webhook_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    profiles: ["app"]
+    build: .
+    image: webhook-delivery:latest
+    container_name: webhook_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://webhook:webhook@postgres:5432/webhook
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      LOG_LEVEL: info
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?set SECRETS_ENCRYPTION_KEY in your .env}
+      ALLOW_PRIVATE_DELIVERY_URLS: "false"
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  worker:
+    profiles: ["app"]
+    build: .
+    image: webhook-delivery:latest
+    container_name: webhook_worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://webhook:webhook@postgres:5432/webhook
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      LOG_LEVEL: info
+      WORKER_CONCURRENCY: "10"
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:?set SECRETS_ENCRYPTION_KEY in your .env}
+      ALLOW_PRIVATE_DELIVERY_URLS: "false"
+    command: ["node", "dist/workers/index.js"]
+
+volumes:
+  pgdata:
+  redisdata:
